@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SS Inventory Portal</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%230a6b5c%27/%3E%3Cpath d=%27M8 22V10h4l4 7 4-7h4v12h-3v-7l-3.5 6h-3L11 15v7z%27 fill=%27white%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{
+  /* layout: one column of numbered steps, summary tiles and a result table below */
+  --bg:#f2f4f6; --surface:#ffffff; --ink:#15202b; --muted:#5a6876; --line:#d8dee4; --accent:#0a6b5c; --accent-ink:#ffffff; --soft:#e6f1ee;
+  --good:#17794f; --warn:#9a5b00; --bad:#b3261e; --info:#1f5fa8;
+  --good-bg:#e2f3ea; --warn-bg:#fbefd5; --bad-bg:#fbe4e2; --info-bg:#e3eefb; --zero-bg:#eceff2;
+  --sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif; --mono:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0f161d; --surface:#17212b; --ink:#e7edf2; --muted:#9aa9b7; --line:#2b3947; --accent:#3fc1a8; --accent-ink:#06211c; --soft:#16322d;
+  --good:#6fd6a0; --warn:#f0b75a; --bad:#ff8a80; --info:#7fb3f0;
+  --good-bg:#14301f; --warn-bg:#3a2c10; --bad-bg:#3d1b19; --info-bg:#14283f; --zero-bg:#222d38; color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#0f161d; --surface:#17212b; --ink:#e7edf2; --muted:#9aa9b7; --line:#2b3947; --accent:#3fc1a8; --accent-ink:#06211c; --soft:#16322d;
+  --good:#6fd6a0; --warn:#f0b75a; --bad:#ff8a80; --info:#7fb3f0;
+  --good-bg:#14301f; --warn-bg:#3a2c10; --bad-bg:#3d1b19; --info-bg:#14283f; --zero-bg:#222d38; color-scheme:dark;}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 16px 64px;display:flex;flex-direction:column;gap:16px}
+header h1{margin:0;font-size:26px;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+header p{margin:4px 0 0;color:var(--muted)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.card h2{margin:0;font-size:16px;font-weight:600;display:flex;align-items:center;gap:10px}
+.step{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-size:13px;font-weight:600}
+.hint{color:var(--muted);font-size:13px;margin:0}
+.drop{border:1.5px dashed var(--line);border-radius:8px;padding:18px;text-align:center;color:var(--muted);cursor:pointer;background:transparent;width:100%;font:inherit}
+.drop:hover,.drop.over{border-color:var(--accent);background:var(--soft);color:var(--ink)}
+.drop strong{color:var(--ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.status{font-size:14px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.status .ok{color:var(--good);font-weight:500}
+.status .err{color:var(--bad);font-weight:500}
+.mono{font-family:var(--mono);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:500 13px var(--mono);padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--soft);border-color:var(--accent);color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:end}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+input[type=number],input[type=text],select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;min-width:0}
+input[type=number]{width:96px} input[type=text]{width:120px}
+.chk{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);padding-bottom:7px}
+.btn{font:500 14px var(--sans);border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px 14px;cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--accent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);padding:10px 22px;font-size:15px}
+.btn.link{border:none;background:none;color:var(--accent);padding:0;text-decoration:underline}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--bg)}
+.tile b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile span{font-size:12px;color:var(--muted)}
+.tile.warn b{color:var(--warn)} .tile.bad b{color:var(--bad)} .tile.good b{color:var(--good)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{font:500 13px var(--sans);padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer}
+.tab[aria-selected="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{background:var(--bg);font-weight:600;color:var(--muted);position:sticky;top:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.m{font-family:var(--mono);font-size:12.5px}
+tr:last-child td{border-bottom:none}
+.pill{font-size:12px;padding:2px 8px;border-radius:999px;font-weight:500}
+.pill.ok{background:var(--good-bg);color:var(--good)} .pill.nf{background:var(--bad-bg);color:var(--bad)}
+.pill.lo{background:var(--warn-bg);color:var(--warn)} .pill.zero{background:var(--zero-bg);color:var(--muted)} .pill.cap{background:var(--info-bg);color:var(--info)}
+.pill.ds{background:var(--soft);color:var(--accent);margin-left:6px}
+.dl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.note{font-size:13px;color:var(--muted)}
+.hidden{display:none!important}
+@media (prefers-reduced-motion:no-preference){.btn,.drop,.chip{transition:background .15s,border-color .15s}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>SS Inventory Portal</h1>
+    <p>S&amp;S Activewear stock, converted to the quantity for each of your SKUs.</p>
+  </header>
+
+  <section class="card" aria-labelledby="h1">
+    <h2 id="h1"><span class="step">1</span> Your SKU mapping file</h2>
+    <p class="hint">The Excel file with sheets Sheet1, Pack and Set (Sku to SS SKU). Upload it once; it stays saved in this browser.</p>
+    <button class="drop" id="dropMap" type="button"><strong>Choose the mapping file</strong> or drop it here (.xlsx)</button>
+    <input type="file" id="fileMap" accept=".xlsx,.xlsm,.csv" class="hidden">
+    <div class="status" id="statMap" aria-live="polite">No mapping loaded yet.</div>
+  </section>
+
+  <section class="card" aria-labelledby="h2">
+    <h2 id="h2"><span class="step">2</span> Today's S&amp;S inventory file</h2>
+    <p class="hint">The inventory file you download from S&amp;S every day (.xlsx or .csv), or the JSON saved from the API.</p>
+    <button class="drop" id="dropInv" type="button"><strong>Choose the S&amp;S inventory file</strong> or drop it here</button>
+    <input type="file" id="fileInv" accept=".xlsx,.xls,.xlsm,.csv,.txt,.json" class="hidden">
+    <div class="status" id="statInv" aria-live="polite">No inventory file loaded yet.</div>
+    <div id="colsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+      <div class="note">Warehouse columns used for MAX (tap to include or exclude):</div>
+      <div class="chips" id="chips"></div>
+      <div class="row"><label class="f" for="dsCol">Drop-ship (DS) column
+        <select id="dsCol"></select></label></div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h3">
+    <h2 id="h3"><span class="step">3</span> Rules</h2>
+    <div class="row">
+      <label class="f" for="minQty">Set to 0 when quantity is at most<input type="number" id="minQty" min="0" step="1" value="15"></label>
+      <label class="f" for="cap">Maximum quantity (0 = no limit)<input type="number" id="cap" min="0" step="1" value="500"></label>
+      <label class="f" for="dsPattern">DS SKU starts with (* = any text)<input type="text" id="dsPattern" value="*-SS-DS-" style="width:170px"></label>
+      <label class="f" for="setMode">Set quantity
+        <select id="setMode"><option value="avg">Average of parts</option><option value="min">Lowest part</option></select></label>
+    </div>
+    <p class="hint">Normal SKUs use the highest single warehouse (DS excluded). SKUs that start like the DS pattern (e.g. DM-SS-DS-…) use the DS column. Not found in the S&amp;S file counts as 0. Pack quantity is rounded down after dividing by the pack size.</p>
+    <div class="dl"><button class="btn primary" id="runBtn" type="button" disabled>Calculate quantities</button><span class="note" id="runNote" aria-live="polite"></span></div>
+  </section>
+
+  <section class="card hidden" id="results" aria-labelledby="h4">
+    <h2 id="h4"><span class="step">4</span> Result</h2>
+    <div class="tiles" id="tiles"></div>
+    <div class="dl" id="dlRow">
+      <button class="btn primary" data-dl="combined" type="button">Download all (Sku, Quantity) .csv</button>
+      <button class="btn" data-dl="xlsx" type="button">Excel with 3 sheets</button>
+      <button class="btn" data-dl="single" type="button">Sheet1 .csv</button>
+      <button class="btn" data-dl="pack" type="button">Pack .csv</button>
+      <button class="btn" data-dl="set" type="button">Set .csv</button>
+      <button class="btn" data-dl="nf" type="button">Not found in S&amp;S .csv</button>
+    </div>
+    <div class="note" id="dlNote" aria-live="polite"></div>
+    <div class="row">
+      <div class="tabs" role="tablist" id="tabs">
+        <button class="tab" role="tab" data-tab="S" aria-selected="true" type="button">Single</button>
+        <button class="tab" role="tab" data-tab="P" aria-selected="false" type="button">Pack</button>
+        <button class="tab" role="tab" data-tab="T" aria-selected="false" type="button">Set</button>
+      </div>
+      <label class="f" for="q">Search SKU<input type="text" id="q" style="width:220px" placeholder="Your SKU or SS SKU"></label>
+      <label class="f" for="fl">Show<select id="fl"><option value="">All rows</option><option value="1">Not in S&amp;S file</option><option value="2">Set to 0 by minimum</option><option value="3">No stock</option><option value="4">Capped</option><option value="ds">DS SKUs</option></select></label>
+    </div>
+    <div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+    <div class="note" id="tnote"></div>
+  </section>
+</div>
+
+<script>
+const Core = (function () {
+  'use strict';
+  const norm = s => (s == null ? '' : String(s)).trim().toUpperCase();
+  const normHdr = s => norm(s).replace(/\s+/g, ' ');
+
+  function num(v) {
+    if (v == null) return null;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    const s = String(v).replace(/[,\s]/g, '');
+    if (s === '' || s[0] === '#') return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // ---------- CSV ----------
+  function parseCSV(text) {
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    const nl = text.indexOf('\n');
+    const first = nl >= 0 ? text.slice(0, nl) : text;
+    const cnt = ch => first.split(ch).length;
+    const delim = cnt('\t') > cnt(',') ? '\t' : (cnt(';') > cnt(',') ? ';' : ',');
+    const lines = text.split('\n');
+    const rows = [];
+    for (let li = 0; li < lines.length; li++) {
+      let line = lines[li];
+      if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1);
+      if (line === '') continue;
+      if (line.indexOf('"') < 0) { rows.push(line.split(delim)); continue; }
+      // slow path: quoted fields (may span lines)
+      let q = (line.match(/"/g) || []).length;
+      while (q % 2 === 1 && li + 1 < lines.length) {
+        li++;
+        let nx = lines[li];
+        if (nx.charCodeAt(nx.length - 1) === 13) nx = nx.slice(0, -1);
+        line += '\n' + nx;
+        q += (nx.match(/"/g) || []).length;
+      }
+      const row = []; let f = '', inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) {
+          if (ch === '"') { if (line[i + 1] === '"') { f += '"'; i++; } else inQ = false; }
+          else f += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === delim) { row.push(f); f = ''; }
+        else f += ch;
+      }
+      row.push(f); rows.push(row);
+    }
+    return rows;
+  }
+
+  // ---------- Mapping (your SKU -> SS SKU) ----------
+  function parseMapping(sheets) {
+    const m = { single: { sku: [], ss: [] }, pack: { sku: [], n: [], ss: [] }, set: { sku: [], comps: [] }, found: [] };
+    for (const sh of sheets) {
+      const rows = sh.rows;
+      if (!rows || !rows.length) continue;
+      const hdr = rows[0].map(normHdr);
+      const iSku = hdr.indexOf('SKU');
+      if (iSku < 0) continue;
+      const iPack = hdr.indexOf('PACK OF');
+      const setCols = [];
+      hdr.forEach((h, i) => { const mm = /^SS SKU (\d+)$/.exec(h); if (mm) setCols.push([+mm[1], i]); });
+      setCols.sort((a, b) => a[0] - b[0]);
+      const iSS = hdr.indexOf('SS SKU');
+      let kind = null;
+      if (iPack >= 0 && iSS >= 0) kind = 'pack';
+      else if (setCols.length) kind = 'set';
+      else if (iSS >= 0) kind = 'single';
+      if (!kind) continue;
+      let n = 0;
+      for (let r = 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!row) continue;
+        const sku = String(row[iSku] == null ? '' : row[iSku]).trim();
+        if (!sku) continue;
+        if (kind === 'single') { m.single.sku.push(sku); m.single.ss.push(String(row[iSS] == null ? '' : row[iSS]).trim()); n++; }
+        else if (kind === 'pack') {
+          m.pack.sku.push(sku); m.pack.n.push(num(row[iPack]) || 0); m.pack.ss.push(String(row[iSS] == null ? '' : row[iSS]).trim()); n++;
+        } else {
+          const comps = [];
+          for (const [, ci] of setCols) { const v = row[ci]; if (v != null && String(v).trim() !== '') comps.push(String(v).trim()); }
+          m.set.sku.push(sku); m.set.comps.push(comps); n++;
+        }
+      }
+      m.found.push({ name: sh.name, kind, rows: n });
+    }
+    return m;
+  }
+  const clean = s => String(s == null ? '' : s).replace(/[\t\r\n]+/g, ' ');
+  function packMapping(m) {
+    let a = [], b = [], c = [];
+    for (let i = 0; i < m.single.sku.length; i++) a.push(clean(m.single.sku[i]) + '\t' + clean(m.single.ss[i]));
+    for (let i = 0; i < m.pack.sku.length; i++) b.push(clean(m.pack.sku[i]) + '\t' + m.pack.n[i] + '\t' + clean(m.pack.ss[i]));
+    for (let i = 0; i < m.set.sku.length; i++) c.push(clean(m.set.sku[i]) + '\t' + m.set.comps[i].map(clean).join('\t'));
+    return { single: a.join('\n'), pack: b.join('\n'), set: c.join('\n') };
+  }
+  function unpackMapping(p) {
+    const m = { single: { sku: [], ss: [] }, pack: { sku: [], n: [], ss: [] }, set: { sku: [], comps: [] }, found: [] };
+    if (p.single) for (const l of p.single.split('\n')) { const t = l.split('\t'); m.single.sku.push(t[0]); m.single.ss.push(t[1] || ''); }
+    if (p.pack) for (const l of p.pack.split('\n')) { const t = l.split('\t'); m.pack.sku.push(t[0]); m.pack.n.push(+t[1] || 0); m.pack.ss.push(t[2] || ''); }
+    if (p.set) for (const l of p.set.split('\n')) { const t = l.split('\t'); m.set.sku.push(t[0]); m.set.comps.push(t.slice(1).filter(x => x !== '')); }
+    return m;
+  }
+
+  // ---------- Inventory (S&S file) ----------
+  // table = { header: string[], rows: any[][] }
+  function tableFromJSON(arr) {
+    if (!Array.isArray(arr)) throw new Error('JSON must be a list of SKUs');
+    const wh = new Set(); let hasDS = false;
+    for (const p of arr) for (const w of (p.warehouses || [])) {
+      if (w.dropship === true || norm(w.warehouseAbbr) === 'DS') hasDS = true; else wh.add(w.warehouseAbbr);
+    }
+    const names = [...wh].sort(); if (hasDS) names.push('DS');
+    const pos = new Map(names.map((n, i) => [n, i + 1]));
+    const rows = arr.map(p => {
+      const r = new Array(names.length + 1).fill(null); r[0] = p.sku;
+      for (const w of (p.warehouses || [])) {
+        const key = (w.dropship === true || norm(w.warehouseAbbr) === 'DS') ? 'DS' : w.warehouseAbbr;
+        const q = num(w.qty); const i = pos.get(key);
+        if (i != null && q != null) r[i] = r[i] == null ? q : Math.max(r[i], q);
+      }
+      return r;
+    });
+    return { header: ['SKU', ...names], rows };
+  }
+  function longToWide(table, iSku, iWh, iQty) {
+    const names = []; const pos = new Map(); const by = new Map();
+    for (const r of table.rows) {
+      const w = String(r[iWh] == null ? '' : r[iWh]).trim(); if (!w) continue;
+      if (!pos.has(w)) { pos.set(w, names.length); names.push(w); }
+    }
+    for (const r of table.rows) {
+      const s = r[iSku]; if (s == null || s === '') continue;
+      const w = String(r[iWh] == null ? '' : r[iWh]).trim(); if (!w) continue;
+      let row = by.get(s); if (!row) { row = new Array(names.length + 1).fill(null); row[0] = s; by.set(s, row); }
+      const q = num(r[iQty]); const i = pos.get(w) + 1;
+      if (q != null) row[i] = row[i] == null ? q : Math.max(row[i], q);
+    }
+    const rows = [...by.values()].map(r => { while (r.length < names.length + 1) r.push(null); return r; });
+    return { header: ['SKU', ...names], rows };
+  }
+  const ID_LIKE = /^(GTIN|UPC|EAN|STYLE ?ID|SKU ?ID|SKUID_MASTER|ID|STYLE|PART ?NUMBER|YOUR ?SKU|CASE ?QTY|PRICE|CUSTOMER ?PRICE|PIECE ?PRICE|DOZEN ?PRICE|CASE ?PRICE|MAP ?PRICE|SALE ?PRICE)$/;
+  function detectLayout(table) {
+    const hdr = table.header.map(normHdr);
+    let iSku = hdr.indexOf('SKU');
+    if (iSku < 0) iSku = hdr.findIndex(h => /SKU/.test(h) && !/ID|GTIN|YOUR/.test(h));
+    if (iSku < 0) iSku = 0;
+    const iWh = hdr.findIndex(h => /^(WAREHOUSE|WAREHOUSE ?ABBR|WH)$/.test(h));
+    const iQty = hdr.findIndex(h => /^(QTY|QUANTITY)$/.test(h));
+    if (iWh >= 0 && iQty >= 0) {
+      const wide = longToWide(table, iSku, iWh, iQty);
+      const d = detectLayout(wide); d.converted = wide; return d;
+    }
+    const cands = [];
+    const sample = table.rows.slice(0, 300);
+    hdr.forEach((h, i) => {
+      if (i === iSku || h === '' || ID_LIKE.test(h)) return;
+      let nn = 0, tot = 0;
+      for (const r of sample) { const v = r[i]; if (v == null || v === '') continue; tot++; if (num(v) != null) nn++; }
+      if (tot ? nn / tot >= 0.6 : /^[A-Z]{2,3}$/.test(h)) cands.push({ i, name: table.header[i], key: h });
+    });
+    const isDS = c => /^(DS|DROP ?SHIP|DROPSHIP)$/.test(c.key);
+    let pre = cands.filter(c => !isDS(c) && /^[A-Z]{2,3}$/.test(c.key));
+    if (!pre.length) pre = cands.filter(c => !isDS(c));
+    const preSet = new Set(pre.map(c => c.i));
+    const ds = cands.find(isDS);
+    return { skuCol: iSku, cands: cands.map(c => ({ ...c, on: preSet.has(c.i), isDS: isDS(c) })), dsCol: ds ? ds.i : -1 };
+  }
+  function buildIndex(table, skuCol, whCols, dsCol) {
+    const idx = new Map();
+    for (const r of table.rows) {
+      const s = norm(r[skuCol]); if (!s) continue;
+      let m = null;
+      for (const c of whCols) { const q = num(r[c]); if (q != null && (m == null || q > m)) m = q; }
+      const d = dsCol >= 0 ? num(r[dsCol]) : null;
+      const prev = idx.get(s);
+      if (prev) { if (m != null && (prev.m == null || m > prev.m)) prev.m = m; if (d != null && (prev.d == null || d > prev.d)) prev.d = d; }
+      else idx.set(s, { m, d });
+    }
+    return idx;
+  }
+
+  // ---------- Rules ----------
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // DS rule: pattern the SKU must START with. "*" matches any text. Default "*-SS-DS-" (e.g. DM-SS-DS-B00760004-A1).
+  function makeDsTest(o) {
+    const p = norm(o.dsPattern);
+    if (!p) return () => false;
+    const re = new RegExp('^' + p.split('*').map(esc).join('.*?'));
+    return sku => re.test(norm(sku));
+  }
+  // flags: 0 ok, 1 not in SS file, 2 below minimum -> 0, 3 no stock, 4 capped
+  function run(map, idx, o) {
+    const isDS = makeDsTest(o);
+    const lookup = (ss, useDS) => {
+      const rec = idx.get(norm(ss));
+      if (!rec) return [0, 1];
+      let raw = useDS ? rec.d : rec.m;
+      if (raw == null) raw = 0;
+      raw = Math.floor(raw);
+      if (raw <= o.minQty) return [0, raw > 0 ? 2 : 3];
+      if (o.cap > 0 && raw > o.cap) return [o.cap, 4];
+      return [raw, 0];
+    };
+    const notFound = new Set();
+    const nS = map.single.sku.length, nP = map.pack.sku.length, nT = map.set.sku.length;
+    const S = { q: new Int32Array(nS), f: new Uint8Array(nS), ds: new Uint8Array(nS) };
+    const P = { q: new Int32Array(nP), base: new Int32Array(nP), f: new Uint8Array(nP), ds: new Uint8Array(nP) };
+    const T = { q: new Int32Array(nT), f: new Uint8Array(nT), ds: new Uint8Array(nT), parts: new Array(nT) };
+    for (let i = 0; i < nS; i++) {
+      const d = isDS(map.single.sku[i]); S.ds[i] = d ? 1 : 0;
+      const [q, f] = lookup(map.single.ss[i], d); S.q[i] = q; S.f[i] = f;
+      if (f === 1) notFound.add(map.single.ss[i]);
+    }
+    for (let i = 0; i < nP; i++) {
+      const d = isDS(map.pack.sku[i]); P.ds[i] = d ? 1 : 0;
+      const [q, f] = lookup(map.pack.ss[i], d); P.base[i] = q; P.f[i] = f;
+      const n = map.pack.n[i];
+      P.q[i] = n > 0 ? Math.floor(q / n) : 0;
+      if (f === 1) notFound.add(map.pack.ss[i]);
+    }
+    for (let i = 0; i < nT; i++) {
+      const d = isDS(map.set.sku[i]); T.ds[i] = d ? 1 : 0;
+      const comps = map.set.comps[i]; const parts = []; let flag = 0, sum = 0, min = Infinity;
+      for (const c of comps) {
+        const [q, f] = lookup(c, d); parts.push(q); sum += q; if (q < min) min = q;
+        if (f === 1) { notFound.add(c); flag = 1; } else if (flag === 0 && (f === 2 || f === 4)) flag = f;
+      }
+      T.parts[i] = parts;
+      T.f[i] = flag;
+      T.q[i] = !comps.length ? 0 : (o.setMode === 'min' ? min : Math.floor(sum / comps.length));
+    }
+    const st = { total: nS + nP + nT, inStock: 0, zero: 0, notFound: 0, ds: 0, belowMin: 0, capped: 0 };
+    for (const R of [S, P, T]) for (let i = 0; i < R.q.length; i++) {
+      if (R.q[i] > 0) st.inStock++; else st.zero++;
+      if (R.f[i] === 1) st.notFound++; else if (R.f[i] === 2) st.belowMin++; else if (R.f[i] === 4) st.capped++;
+      if (R.ds[i]) st.ds++;
+    }
+    return { S, P, T, stats: st, notFound: [...notFound] };
+  }
+
+  // ---------- Export ----------
+  const csvCell = v => { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  function csvCombined(map, r) {
+    const out = ['Sku,Quantity'];
+    for (let i = 0; i < map.single.sku.length; i++) out.push(csvCell(map.single.sku[i]) + ',' + r.S.q[i]);
+    for (let i = 0; i < map.pack.sku.length; i++) out.push(csvCell(map.pack.sku[i]) + ',' + r.P.q[i]);
+    for (let i = 0; i < map.set.sku.length; i++) out.push(csvCell(map.set.sku[i]) + ',' + r.T.q[i]);
+    return out.join('\n');
+  }
+  function csvSingle(map, r) {
+    const out = ['Sku,SS Sku,Quantity'];
+    for (let i = 0; i < map.single.sku.length; i++) out.push(csvCell(map.single.sku[i]) + ',' + csvCell(map.single.ss[i]) + ',' + r.S.q[i]);
+    return out.join('\n');
+  }
+  function csvPack(map, r) {
+    const out = ['Sku,Pack Of,SS SKU,Quantity,Final Quantity'];
+    for (let i = 0; i < map.pack.sku.length; i++) out.push([csvCell(map.pack.sku[i]), map.pack.n[i], csvCell(map.pack.ss[i]), r.P.base[i], r.P.q[i]].join(','));
+    return out.join('\n');
+  }
+  function csvSet(map, r) {
+    const out = ['Sku,SS SKU 1,SS SKU 2,SS SKU 3,SS SKU 4,SS SKU 5,Quantity 1,Quantity 2,Quantity 3,Quantity 4,Quantity 5,Final Quantity'];
+    for (let i = 0; i < map.set.sku.length; i++) {
+      const c = map.set.comps[i], p = r.T.parts[i], row = [csvCell(map.set.sku[i])];
+      for (let k = 0; k < 5; k++) row.push(csvCell(c[k] || ''));
+      for (let k = 0; k < 5; k++) row.push(k < p.length ? p[k] : '');
+      row.push(r.T.q[i]); out.push(row.join(','));
+    }
+    return out.join('\n');
+  }
+  function csvNotFound(r) { return ['SS SKU (not in S&S file)'].concat(r.notFound.map(csvCell)).join('\n'); }
+
+  return { norm, num, parseCSV, parseMapping, packMapping, unpackMapping, tableFromJSON, detectLayout, buildIndex, makeDsTest, run, csvCombined, csvSingle, csvPack, csvSet, csvNotFound };
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+
+</script>
+<script>
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString('en-US');
+const st = { map:null, table:null, layout:null, result:null, tab:'S' };
+// ---------- saved settings ----------
+const RULE_IDS = ['minQty','cap','dsPattern','setMode'];
+try { const s = JSON.parse(localStorage.getItem('ssrules')||'{}'); RULE_IDS.forEach(k=>{ if(s[k]!=null) $(k).value=s[k]; }); } catch(e){}
+function saveRules(){ try{ const o={}; RULE_IDS.forEach(k=>o[k]=$(k).value); localStorage.setItem('ssrules',JSON.stringify(o)); }catch(e){} }
+RULE_IDS.forEach(k=>$(k).addEventListener('change',saveRules));
+
+// ---------- IndexedDB cache of the mapping ----------
+function idb(){ return new Promise((res,rej)=>{ try{ const r=indexedDB.open('ssportal',1); r.onupgradeneeded=()=>r.result.createObjectStore('kv'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);}catch(e){rej(e);} }); }
+async function kvGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const q=db.transaction('kv').objectStore('kv').get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
+async function kvSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction('kv','readwrite'); tx.objectStore('kv').put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+
+function setStatus(el, html, cls){ el.textContent=''; const s=document.createElement('span'); if(cls) s.className=cls; s.textContent=html; el.appendChild(s); return el; }
+const tick = () => new Promise(r => setTimeout(r, 30));
+
+function wireDrop(btn, input, handler){
+  btn.addEventListener('click', ()=>input.click());
+  input.addEventListener('change', ()=>{ if(input.files[0]) handler(input.files[0]); input.value=''; });
+  ['dragenter','dragover'].forEach(e=>btn.addEventListener(e,ev=>{ev.preventDefault();btn.classList.add('over');}));
+  ['dragleave','drop'].forEach(e=>btn.addEventListener(e,ev=>{ev.preventDefault();btn.classList.remove('over');}));
+  btn.addEventListener('drop', ev=>{ const f=ev.dataTransfer.files[0]; if(f) handler(f); });
+}
+
+// ---------- step 1: mapping ----------
+function mappingSummary(m, extra){
+  const el=$('statMap'); el.textContent='';
+  const a=document.createElement('span'); a.className='ok'; a.textContent='Mapping ready'; el.appendChild(a);
+  const b=document.createElement('span'); b.className='mono'; b.textContent=`Single ${fmt(m.single.sku.length)} · Pack ${fmt(m.pack.sku.length)} · Set ${fmt(m.set.sku.length)}`; el.appendChild(b);
+  if(extra){ const c=document.createElement('span'); c.className='note'; c.textContent=extra; el.appendChild(c); }
+  checkReady();
+}
+async function loadMappingFile(file){
+  try{
+    setStatus($('statMap'),'Reading '+file.name+' … this can take up to a minute for a big file.'); await tick();
+    let sheets;
+    if(/\.csv$/i.test(file.name)){
+      const rows = Core.parseCSV(await file.text()); sheets=[{name:file.name, rows}];
+    } else {
+      if(typeof XLSX==='undefined') throw new Error('The Excel reader did not load. Check your internet connection and reload this page.');
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf,{type:'array',dense:true,cellFormula:false,cellStyles:false,cellHTML:false,cellNF:false,cellText:false});
+      sheets = wb.SheetNames.map(n=>({name:n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null})}));
+    }
+    const m = Core.parseMapping(sheets);
+    if(!m.single.sku.length && !m.pack.sku.length && !m.set.sku.length) throw new Error('No sheet with the columns Sku and SS Sku (or Pack Of / SS SKU 1…) was found.');
+    st.map = m; st.result=null; $('results').classList.add('hidden');
+    mappingSummary(m,'Saving in this browser …'); await tick();
+    try{ await kvSet('mapping',{ data:Core.packMapping(m), name:file.name, at:Date.now() }); mappingSummary(m,'Saved in this browser from '+file.name); }
+    catch(e){ mappingSummary(m,'Could not save in this browser; you will need to upload it again next time.'); }
+  }catch(e){ setStatus($('statMap'),'Could not read the mapping file: '+e.message,'err'); }
+}
+(async function restore(){
+  try{ const v = await kvGet('mapping'); if(v && v.data){ const m=Core.unpackMapping(v.data); st.map=m; mappingSummary(m,'Loaded from this browser ('+v.name+', '+new Date(v.at).toLocaleDateString()+')'); } }catch(e){}
+})();
+wireDrop($('dropMap'), $('fileMap'), loadMappingFile);
+
+// ---------- step 2: inventory ----------
+async function loadInventoryFile(file){
+  try{
+    setStatus($('statInv'),'Reading '+file.name+' …'); $('colsBox').classList.add('hidden'); await tick();
+    let table;
+    if(/\.json$/i.test(file.name)) table = Core.tableFromJSON(JSON.parse(await file.text()));
+    else if(/\.(csv|txt)$/i.test(file.name)){ const rows=Core.parseCSV(await file.text()); table={header:rows[0]||[], rows:rows.slice(1)}; }
+    else {
+      if(typeof XLSX==='undefined') throw new Error('The Excel reader did not load. Check your internet connection and reload this page.');
+      const wb = XLSX.read(await file.arrayBuffer(),{type:'array',dense:true,cellFormula:false,cellStyles:false,cellHTML:false,cellNF:false,cellText:false});
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:null});
+      let h=0; while(h<rows.length && (rows[h]||[]).filter(x=>x!=null&&x!=='').length<2) h++;
+      table={header:(rows[h]||[]).map(x=>x==null?'':String(x)), rows:rows.slice(h+1)};
+    }
+    if(!table.rows.length) throw new Error('The file has no data rows.');
+    const lay = Core.detectLayout(table);
+    if(lay.converted) table = lay.converted;
+    if(!lay.cands.length) throw new Error('No numeric warehouse columns were found. Headers seen: '+table.header.slice(0,12).join(', '));
+    st.table=table; st.layout=lay; st.result=null; $('results').classList.add('hidden');
+    renderCols(); 
+    const el=$('statInv'); el.textContent='';
+    const a=document.createElement('span'); a.className='ok'; a.textContent=file.name; el.appendChild(a);
+    const b=document.createElement('span'); b.className='mono'; b.textContent=fmt(table.rows.length)+' SKUs · SKU column: '+table.header[lay.skuCol]; el.appendChild(b);
+    checkReady();
+  }catch(e){ st.table=null; setStatus($('statInv'),'Could not read the inventory file: '+e.message,'err'); checkReady(); }
+}
+wireDrop($('dropInv'), $('fileInv'), loadInventoryFile);
+function renderCols(){
+  const lay=st.layout, box=$('chips'); box.textContent='';
+  lay.cands.forEach(c=>{
+    if(c.i===lay.dsCol) return;
+    const b=document.createElement('button'); b.type='button'; b.className='chip'; b.textContent=c.name; b.setAttribute('aria-pressed', c.on?'true':'false');
+    b.addEventListener('click',()=>{ c.on=!c.on; b.setAttribute('aria-pressed',c.on?'true':'false'); st.result=null; });
+    box.appendChild(b);
+  });
+  const sel=$('dsCol'); sel.textContent='';
+  const none=document.createElement('option'); none.value='-1'; none.textContent='None'; sel.appendChild(none);
+  lay.cands.forEach(c=>{ const o=document.createElement('option'); o.value=c.i; o.textContent=c.name; sel.appendChild(o); });
+  sel.value=String(lay.dsCol);
+  sel.onchange=()=>{ lay.dsCol=+sel.value; renderCols(); st.result=null; };
+  $('colsBox').classList.remove('hidden');
+}
+function checkReady(){ $('runBtn').disabled = !(st.map && st.table); }
+
+// ---------- step 3: run ----------
+$('runBtn').addEventListener('click', async ()=>{
+  try{
+    $('runBtn').disabled=true; $('runNote').textContent='Calculating …'; await tick();
+    const lay=st.layout;
+    const wh = lay.cands.filter(c=>c.on && c.i!==lay.dsCol).map(c=>c.i);
+    if(!wh.length) throw new Error('Select at least one warehouse column.');
+    const idx = Core.buildIndex(st.table, lay.skuCol, wh, lay.dsCol);
+    const o = { minQty:+$('minQty').value||0, cap:+$('cap').value||0, dsPattern:$('dsPattern').value, setMode:$('setMode').value };
+    st.opts=o; st.result = Core.run(st.map, idx, o);
+    $('runNote').textContent='Done.';
+    renderResults();
+  }catch(e){ $('runNote').textContent='Error: '+e.message; }
+  checkReady();
+});
+
+// ---------- step 4: results ----------
+const FLAGS = f => ({0:['ok','OK'],1:['nf','Not in S&S file'],2:['lo','At most '+st.opts.minQty+', set to 0'],3:['zero','No stock'],4:['cap','Capped at '+st.opts.cap]})[f];
+function renderResults(){
+  const s=st.result.stats; $('results').classList.remove('hidden');
+  const tiles=[['Total SKUs',s.total,''],['With stock',s.inStock,'good'],['Zero quantity',s.zero,''],['Not in S&S file',s.notFound,s.notFound?'bad':''],['Set to 0 by minimum',s.belowMin,s.belowMin?'warn':''],['Capped',s.capped,''],['DS SKUs',s.ds,'']];
+  const box=$('tiles'); box.textContent='';
+  tiles.forEach(([l,v,c])=>{ const d=document.createElement('div'); d.className='tile '+c; const b=document.createElement('b'); b.textContent=fmt(v); const sp=document.createElement('span'); sp.textContent=l; d.append(b,sp); box.appendChild(d); });
+  renderTable();
+}
+function renderTable(){
+  const R=st.result, m=st.map, q=$('q').value.trim().toUpperCase(), fl=$('fl').value, t=st.tab;
+  const head = {S:['Your SKU','SS SKU','Quantity','Note'], P:['Your SKU','Pack of','SS SKU','Base qty','Final qty','Note'], T:['Your SKU','SS SKUs','Part qty','Final qty','Note']}[t];
+  const th=$('thead'); th.textContent=''; const tr=document.createElement('tr');
+  head.forEach(h=>{ const c=document.createElement('th'); c.textContent=h; if(/qty|Quantity|Pack of/.test(h)) c.className='n'; tr.appendChild(c); }); th.appendChild(tr);
+  const skus = t==='S'?m.single.sku : t==='P'?m.pack.sku : m.set.sku, X = R[t];
+  const body=$('tbody'); body.textContent=''; let shown=0, match=0; const LIM=200;
+  for(let i=0;i<skus.length;i++){
+    if(fl){ if(fl==='ds'){ if(!X.ds[i]) continue; } else if(X.f[i]!==+fl) continue; }
+    if(q){
+      const ssTxt = t==='S'?m.single.ss[i] : t==='P'?m.pack.ss[i] : m.set.comps[i].join(' ');
+      if(!(skus[i].toUpperCase().includes(q) || ssTxt.toUpperCase().includes(q))) continue;
+    }
+    match++; if(shown>=LIM) continue; shown++;
+    const row=document.createElement('tr'); const add=(txt,cls)=>{ const c=document.createElement('td'); c.textContent=txt; if(cls) c.className=cls; row.appendChild(c); return c; };
+    add(skus[i],'m');
+    if(t==='S'){ add(m.single.ss[i],'m'); add(X.q[i],'n'); }
+    else if(t==='P'){ add(m.pack.n[i],'n'); add(m.pack.ss[i],'m'); add(X.base[i],'n'); add(X.q[i],'n'); }
+    else { add(m.set.comps[i].join(', '),'m'); add(X.parts[i].join(' · '),'n'); add(X.q[i],'n'); }
+    const nc=add('',''); const [pc,pl]=FLAGS(X.f[i]); const p=document.createElement('span'); p.className='pill '+pc; p.textContent=pl; nc.appendChild(p);
+    if(X.ds[i]){ const d=document.createElement('span'); d.className='pill ds'; d.textContent='DS'; nc.appendChild(d); }
+    body.appendChild(row);
+  }
+  $('tnote').textContent = match? `Showing ${fmt(shown)} of ${fmt(match)} matching rows. Downloads contain every row.` : 'No rows match.';
+}
+$('tabs').addEventListener('click',e=>{ const b=e.target.closest('.tab'); if(!b||!st.result) return; st.tab=b.dataset.tab; document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b?'true':'false')); renderTable(); });
+let qt; $('q').addEventListener('input',()=>{ clearTimeout(qt); qt=setTimeout(()=>st.result&&renderTable(),200); });
+$('fl').addEventListener('change',()=>st.result&&renderTable());
+
+// ---------- downloads ----------
+function stamp(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function saveFile(name, blob){
+  const note=$('dlNote');
+  try{
+    const url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    note.textContent='Downloaded: '+name;
+  }catch(e){ note.textContent='Could not save '+name+': '+e.message; }
+}
+function buildXlsx(){
+  const m=st.map, R=st.result, wb=XLSX.utils.book_new();
+  const a=[['Sku','SS Sku','Quantity']]; for(let i=0;i<m.single.sku.length;i++) a.push([m.single.sku[i],m.single.ss[i],R.S.q[i]]);
+  const b=[['Sku','Pack Of','SS SKU','Quantity','Final Quantity']]; for(let i=0;i<m.pack.sku.length;i++) b.push([m.pack.sku[i],m.pack.n[i],m.pack.ss[i],R.P.base[i],R.P.q[i]]);
+  const c=[['Sku','SS SKU 1','SS SKU 2','SS SKU 3','SS SKU 4','SS SKU 5','Quantity 1','Quantity 2','Quantity 3','Quantity 4','Quantity 5','Final Quantity']];
+  for(let i=0;i<m.set.sku.length;i++){ const cs=m.set.comps[i], p=R.T.parts[i], r=[m.set.sku[i]]; for(let k=0;k<5;k++) r.push(cs[k]||null); for(let k=0;k<5;k++) r.push(k<p.length?p[k]:null); r.push(R.T.q[i]); c.push(r); }
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(a),'Sheet1');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(b),'Pack');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(c),'Set');
+  return new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array',compression:true})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+$('dlRow').addEventListener('click', async e=>{
+  const b=e.target.closest('[data-dl]'); if(!b||!st.result) return;
+  const m=st.map, R=st.result, d=stamp(); const csv=s=>new Blob(['﻿'+s],{type:'text/csv'});
+  const kind=b.dataset.dl;
+  if(kind==='combined') return saveFile('inventory_all_'+d+'.csv', csv(Core.csvCombined(m,R)));
+  if(kind==='single') return saveFile('inventory_sheet1_'+d+'.csv', csv(Core.csvSingle(m,R)));
+  if(kind==='pack') return saveFile('inventory_pack_'+d+'.csv', csv(Core.csvPack(m,R)));
+  if(kind==='set') return saveFile('inventory_set_'+d+'.csv', csv(Core.csvSet(m,R)));
+  if(kind==='nf') return saveFile('not_found_in_ss_'+d+'.csv', csv(Core.csvNotFound(R)));
+  if(kind==='xlsx'){
+    if(typeof XLSX==='undefined'){ $('dlNote').textContent='The Excel writer did not load. Use the CSV downloads.'; return; }
+    $('dlNote').textContent='Building the Excel file … this can take a minute.'; await tick();
+    try{ return saveFile('inventory_'+d+'.xlsx', buildXlsx()); }catch(err){ $('dlNote').textContent='Excel file failed ('+err.message+'). Use the CSV downloads.'; }
+  }
+});
+})();
+</script>
+</body>
+</html>
