@@ -121,11 +121,11 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
     <div class="row">
       <label class="f" for="minQty">Set to 0 when quantity is at most<input type="number" id="minQty" min="0" step="1" value="15"></label>
       <label class="f" for="cap">Maximum quantity (0 = no limit)<input type="number" id="cap" min="0" step="1" value="500"></label>
-      <label class="f" for="dsPattern">DS SKU starts with (* = any text)<input type="text" id="dsPattern" value="*-SS-DS-" style="width:170px"></label>
+      <label class="f" for="dsPattern">DS SKU starts like (* = any text, comma between patterns)<input type="text" id="dsPattern" value="*-SS-DS-, *-DS-SS-" style="width:230px"></label>
       <label class="f" for="setMode">Set quantity
         <select id="setMode"><option value="avg">Average, but 0 if any part is 0</option><option value="min">Lowest part</option><option value="plain">Plain average of parts</option></select></label>
     </div>
-    <p class="hint">Normal SKUs use the highest single warehouse (DS excluded). SKUs that start like the DS pattern (e.g. DM-SS-DS-…) use the DS column. Not found in the S&amp;S file counts as 0. Pack quantity is rounded down after dividing by the pack size. A set is 0 as soon as any one of its S&amp;S SKUs is 0.</p>
+    <p class="hint">Normal SKUs use the highest single warehouse (DS excluded). SKUs that start like the DS pattern (e.g. DM-SS-DS-…) use the DS column. Not found in the S&amp;S file counts as 0. Pack quantity is rounded down after dividing by the pack size, and then 0 if it is at most the minimum. A set is 0 as soon as any one of its S&amp;S SKUs is 0.</p>
     <div class="dl"><button class="btn primary" id="runBtn" type="button" disabled>Calculate quantities</button><span class="note" id="runNote" aria-live="polite"></span></div>
   </section>
 
@@ -517,10 +517,11 @@ const Core = (function () {
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // DS rule: pattern the SKU must START with. "*" matches any text. Default "*-SS-DS-" (e.g. DM-SS-DS-B00760004-A1).
   function makeDsTest(o) {
-    const p = norm(o.dsPattern);
-    if (!p) return () => false;
-    const re = new RegExp('^' + p.split('*').map(esc).join('.*?'));
-    return sku => re.test(norm(sku));
+    // one or more patterns separated by commas, e.g. "*-SS-DS-, *-DS-SS-" ; * = any text
+    const res = String(o.dsPattern == null ? '' : o.dsPattern).split(',').map(norm).filter(Boolean)
+      .map(p => new RegExp('^' + p.split('*').map(esc).join('.*?')));
+    if (!res.length) return () => false;
+    return sku => { const k = norm(sku); return res.some(re => re.test(k)); };
   }
   // flags: 0 ok, 1 not in SS file, 2 below minimum -> 0, 3 no stock, 4 capped
   function run(map, idx, o) {
@@ -550,6 +551,8 @@ const Core = (function () {
       const [q, f] = lookup(map.pack.ss[i], d); P.base[i] = q; P.f[i] = f;
       const n = map.pack.n[i];
       P.q[i] = n > 0 ? Math.floor(q / n) : 0;
+      // the minimum rule also applies to the final quantity after dividing by the pack size (e.g. 25 / 2 = 12 -> 0)
+      if (P.q[i] > 0 && P.q[i] <= o.minQty) { P.q[i] = 0; if (f === 0) P.f[i] = 2; }
       if (f === 1) notFound.add(map.pack.ss[i]);
     }
     for (let i = 0; i < nT; i++) {
@@ -689,7 +692,7 @@ const fmt = n => n.toLocaleString('en-US');
 const st = { map:null, table:null, layout:null, result:null, tab:'S' };
 // ---------- saved settings ----------
 const RULE_IDS = ['minQty','cap','dsPattern','setMode'];
-try { const s = JSON.parse(localStorage.getItem('ssrules')||'{}'); RULE_IDS.forEach(k=>{ if(s[k]!=null) $(k).value=s[k]; }); } catch(e){}
+try { const s = JSON.parse(localStorage.getItem('ssrules')||'{}'); RULE_IDS.forEach(k=>{ if(s[k]!=null) $(k).value=s[k]; }); if($('dsPattern').value.trim()==='*-SS-DS-') $('dsPattern').value='*-SS-DS-, *-DS-SS-'; } catch(e){}
 function saveRules(){ try{ const o={}; RULE_IDS.forEach(k=>o[k]=$(k).value); localStorage.setItem('ssrules',JSON.stringify(o)); }catch(e){} }
 RULE_IDS.forEach(k=>$(k).addEventListener('change',saveRules));
 
