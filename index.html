@@ -96,7 +96,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 
   <section class="card" aria-labelledby="h1">
     <h2 id="h1"><span class="step">1</span> Your SKU mapping file</h2>
-    <p class="hint">The Excel file with sheets Sheet1, Pack and Set (Sku to SS SKU). Upload it once; it stays saved in this browser until you press Delete.</p>
+    <p class="hint">The Excel file with three sheets: single SKUs (Sku, SS SKU), Pack (Sku, SS SKU, Pack Of or Pack Size) and Set (Sku, then SS SKU 1, SS SKU 2 … or SKU 1, SKU 2 …). Upload it once; it stays saved in this browser until you press Delete.</p>
     <button class="drop" id="dropMap" type="button"><strong>Choose the mapping file</strong> or drop it here (.xlsx)</button>
     <input type="file" id="fileMap" accept=".xlsx,.xlsm,.csv" class="hidden">
     <div class="status" id="statMap" aria-live="polite">No mapping loaded yet.</div>
@@ -381,11 +381,13 @@ const Core = (function () {
       const hdr = rows[0].map(normHdr);
       const iSku = hdr.indexOf('SKU');
       if (iSku < 0) continue;
-      const iPack = hdr.indexOf('PACK OF');
+      // Header names are matched loosely so different mapping files work:
+      //   pack size:  "Pack Of" / "Pack Size" ; set parts: "SS SKU 1" or "SKU 1" ; S&S SKU: "SS SKU"
+      const iPack = hdr.findIndex(h => /^(PACK OF|PACK SIZE|PACKSIZE|PACK QTY|PACK)$/.test(h));
       const setCols = [];
-      hdr.forEach((h, i) => { const mm = /^SS SKU (\d+)$/.exec(h); if (mm) setCols.push([+mm[1], i]); });
+      hdr.forEach((h, i) => { const mm = /^(?:SS[ _-]*)?SKU[ _-]*(\d+)$/.exec(h); if (mm) setCols.push([+mm[1], i]); });
       setCols.sort((a, b) => a[0] - b[0]);
-      const iSS = hdr.indexOf('SS SKU');
+      const iSS = hdr.findIndex(h => /^SS[ _-]*SKU$/.test(h));
       let kind = null;
       if (iPack >= 0 && iSS >= 0) kind = 'pack';
       else if (setCols.length) kind = 'set';
