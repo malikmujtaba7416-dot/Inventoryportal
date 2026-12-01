@@ -57,6 +57,7 @@ input[type=number]{width:96px} input[type=text]{width:120px}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);padding:10px 22px;font-size:15px}
 .btn.small{padding:4px 11px;font-size:13px}
+.warn{color:#b45309;margin-top:4px}
 .btn.danger{color:var(--bad);border-color:var(--bad)}
 .btn.link{border:none;background:none;color:var(--accent);padding:0;text-decoration:underline}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
@@ -96,7 +97,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 
   <section class="card" aria-labelledby="h1">
     <h2 id="h1"><span class="step">1</span> Your SKU mapping file</h2>
-    <p class="hint">The Excel file with three sheets: single SKUs (Sku, SS SKU), Pack (Sku, SS SKU, Pack Of or Pack Size) and Set (Sku, then SS SKU 1, SS SKU 2 … or SKU 1, SKU 2 …). Upload it once; it stays saved in this browser until you press Delete.</p>
+    <p class="hint">The Excel file with your SKU next to the S&amp;S SKU: one sheet for single SKUs, one for packs (with the pack size) and one for sets (several SS SKUs per row). Column names can differ; the portal works them out. Upload it once; it stays saved in this browser until you press Delete.</p>
     <button class="drop" id="dropMap" type="button"><strong>Choose the mapping file</strong> or drop it here (.xlsx)</button>
     <input type="file" id="fileMap" accept=".xlsx,.xlsm,.csv" class="hidden">
     <div class="status" id="statMap" aria-live="polite">No mapping loaded yet.</div>
@@ -374,37 +375,82 @@ const Core = (function () {
 
   // ---------- Mapping (your SKU -> SS SKU) ----------
   function parseMapping(sheets) {
-    const m = { single: { sku: [], ss: [] }, pack: { sku: [], n: [], ss: [] }, set: { sku: [], comps: [] }, found: [] };
+    const m = { single: { sku: [], ss: [] }, pack: { sku: [], n: [], ss: [] }, set: { sku: [], comps: [] }, found: [], skipped: [] };
+    const hkey = s => norm(s).replace(/[^A-Z0-9&]+/g, ' ').trim();
+    const SS_TOKEN = /(^| )(SS|S&S|SSSKU|SUPPLIER|VENDOR|COMPONENT|PART|SOURCE|BASE)( |\d|$)/;
+    const QTYISH = /(^| )(QTY|QUANTITY|STOCK|INVENTORY|TOTAL|FINAL|COST|PRICE|AVAILABLE)( |\d|$)/;
+    const PACKISH = /(^| )(PACK|PACKSIZE|MULTIPACK|PK)( |\d|$)|UNITS? PER|QTY PER|PER PACK/;
+    const looksSS = v => /^B[0-9A-Z]{6,}$/.test(norm(v));
+    const trailingNum = h => { const mm = /(\d+)$/.exec(h); return mm ? +mm[1] : null; };
     for (const sh of sheets) {
       const rows = sh.rows;
       if (!rows || !rows.length) continue;
-      const hdr = rows[0].map(normHdr);
-      const iSku = hdr.indexOf('SKU');
-      if (iSku < 0) continue;
-      // Header names are matched loosely so different mapping files work:
-      //   pack size:  "Pack Of" / "Pack Size" ; set parts: "SS SKU 1" or "SKU 1" ; S&S SKU: "SS SKU"
-      const iPack = hdr.findIndex(h => /^(PACK OF|PACK SIZE|PACKSIZE|PACK QTY|PACK)$/.test(h));
-      const setCols = [];
-      hdr.forEach((h, i) => { const mm = /^(?:SS[ _-]*)?SKU[ _-]*(\d+)$/.exec(h); if (mm) setCols.push([+mm[1], i]); });
-      setCols.sort((a, b) => a[0] - b[0]);
-      const iSS = hdr.findIndex(h => /^SS[ _-]*SKU$/.test(h));
-      let kind = null;
-      if (iPack >= 0 && iSS >= 0) kind = 'pack';
-      else if (setCols.length) kind = 'set';
-      else if (iSS >= 0) kind = 'single';
-      if (!kind) continue;
+      const filled = r => (r || []).filter(x => x != null && String(x).trim() !== '').length;
+      // header row: first of the top rows with 2+ filled cells that mentions SKU (else the first with 2+, else row 0)
+      let h0 = -1;
+      for (let r = 0; r < Math.min(rows.length, 10) && h0 < 0; r++) if (filled(rows[r]) >= 2 && (rows[r] || []).some(x => /SKU/.test(hkey(x)))) h0 = r;
+      for (let r = 0; r < Math.min(rows.length, 10) && h0 < 0; r++) if (filled(rows[r]) >= 2) h0 = r;
+      if (h0 < 0) continue;
+      const hdr = rows[h0].map(hkey);
+      const nCols = Math.max(hdr.length, ...rows.slice(h0 + 1, h0 + 50).map(r => (r || []).length));
+      const data = rows.slice(h0 + 1);
+      const sample = data.slice(0, 300);
+      const nameU = norm(sh.name);
+      const nameKind = /PACK/.test(nameU) ? 'pack' : /(^|[^A-Z])(SET|SETS|BUNDLE|KIT|COMBO)([^A-Z]|$)/.test(nameU) ? 'set' : null;
+
+      // 1) S&S SKU columns: header says SS / supplier / component / part ... ; else any other "SKU" column ; else columns full of B-codes
+      const cols = Array.from({ length: nCols }, (_, i) => i);
+      const isQ = i => QTYISH.test(hdr[i] || '') && !PACKISH.test(hdr[i] || '');
+      let ss = cols.filter(i => hdr[i] && SS_TOKEN.test(hdr[i]) && !isQ(i) && !PACKISH.test(hdr[i]));
+      // 2) your own SKU column
+      const isMainName = h => /^(YOUR SKU|SELLER SKU|MERCHANT SKU|LISTING SKU|MSKU|SKU)$/.test(h);
+      let iSku = cols.find(i => isMainName(hdr[i] || '') && !ss.includes(i));
+      if (iSku == null && !ss.length) iSku = cols.find(i => /SKU/.test(hdr[i] || '') && !PACKISH.test(hdr[i] || ''));
+      if (!ss.length) ss = cols.filter(i => i !== iSku && /SKU/.test(hdr[i] || '') && !isQ(i) && !PACKISH.test(hdr[i] || '') && !/^(YOUR|SELLER|MERCHANT|LISTING)\b/.test(hdr[i]));
+      if (iSku == null) iSku = cols.find(i => !ss.includes(i) && /SKU/.test(hdr[i] || ''));
+      if (iSku == null) iSku = cols.find(i => !ss.includes(i));
+      if (!ss.length) {
+        ss = cols.filter(i => {
+          if (i === iSku || isQ(i)) return false;
+          const vals = sample.map(r => (r || [])[i]).filter(v => v != null && String(v).trim() !== '');
+          return vals.length > 0 && vals.filter(looksSS).length / vals.length >= 0.9;
+        });
+      }
+      ss = ss.filter(i => i !== iSku);
+      ss.sort((a, b) => { const x = trailingNum(hdr[a] || ''), y = trailingNum(hdr[b] || ''); return x != null && y != null && x !== y ? x - y : a - b; });
+      if (iSku == null || !ss.length) { m.skipped.push({ name: sh.name, reason: 'could not find the SS SKU column' }); continue; }
+
+      // 3) pack size column
+      let iPack = cols.find(i => i !== iSku && !ss.includes(i) && PACKISH.test(hdr[i] || ''));
+      if (iPack == null && nameKind === 'pack' && ss.length === 1) {
+        iPack = cols.find(i => {
+          if (i === iSku || ss.includes(i) || isQ(i)) return false;
+          const vals = sample.map(r => (r || [])[i]).filter(v => v != null && String(v).trim() !== '');
+          return vals.length > 0 && vals.every(v => { const n = num(v); return n != null && Number.isInteger(n) && n >= 1 && n <= 100; });
+        });
+      }
+      let kind;
+      if (ss.length >= 2) kind = 'set';
+      else if (iPack != null) kind = 'pack';
+      else if (nameKind === 'pack') kind = 'pack';          // pack size is read from the SKU (…-PK2-…)
+      else if (nameKind === 'set') kind = 'set';
+      else kind = 'single';
+
       let n = 0;
-      for (let r = 1; r < rows.length; r++) {
-        const row = rows[r];
+      for (const row of data) {
         if (!row) continue;
         const sku = String(row[iSku] == null ? '' : row[iSku]).trim();
         if (!sku) continue;
-        if (kind === 'single') { m.single.sku.push(sku); m.single.ss.push(String(row[iSS] == null ? '' : row[iSS]).trim()); n++; }
+        const cell = i => String(row[i] == null ? '' : row[i]).trim();
+        if (kind === 'single') { m.single.sku.push(sku); m.single.ss.push(cell(ss[0])); n++; }
         else if (kind === 'pack') {
-          m.pack.sku.push(sku); m.pack.n.push(num(row[iPack]) || 0); m.pack.ss.push(String(row[iSS] == null ? '' : row[iSS]).trim()); n++;
+          let size = iPack != null ? num(row[iPack]) : null;
+          if (size == null && iPack != null) { const mm = /(\d+)/.exec(cell(iPack)); size = mm ? +mm[1] : null; }
+          if (size == null) { const mm = /(?:^|-)PK(\d+)(?:-|$)/i.exec(sku); size = mm ? +mm[1] : 0; }
+          m.pack.sku.push(sku); m.pack.n.push(size || 0); m.pack.ss.push(cell(ss[0])); n++;
         } else {
           const comps = [];
-          for (const [, ci] of setCols) { const v = row[ci]; if (v != null && String(v).trim() !== '') comps.push(String(v).trim()); }
+          for (const ci of ss) { const v = cell(ci); if (v !== '') comps.push(v); }
           m.set.sku.push(sku); m.set.comps.push(comps); n++;
         }
       }
@@ -739,6 +785,7 @@ function mappingSummary(m, extra){
   const a=document.createElement('span'); a.className='ok'; a.textContent='Mapping ready'; el.appendChild(a);
   const b=document.createElement('span'); b.className='mono'; b.textContent=`Single ${fmt(m.single.sku.length)} · Pack ${fmt(m.pack.sku.length)} · Set ${fmt(m.set.sku.length)}`; el.appendChild(b);
   if(extra){ const c=document.createElement('span'); c.className='note'; c.textContent=extra; el.appendChild(c); }
+  if(m.skipped&&m.skipped.length){ const w=document.createElement('div'); w.className='note warn'; w.textContent='Not used: '+m.skipped.map(x=>'sheet "'+x.name+'" ('+x.reason+')').join('; ')+'.'; el.appendChild(w); }
   deleteButton(el);
   checkReady();
 }
@@ -755,7 +802,7 @@ async function loadMappingFile(file){
       sheets = wb.SheetNames.map(n=>({name:n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null})}));
     }
     const m = Core.parseMapping(sheets);
-    if(!m.single.sku.length && !m.pack.sku.length && !m.set.sku.length) throw new Error('No sheet with the columns Sku and SS Sku (or Pack Of / SS SKU 1…) was found.');
+    if(!m.single.sku.length && !m.pack.sku.length && !m.set.sku.length) throw new Error('Could not find a SKU column and an SS SKU column in any sheet. Check that the file has your SKU next to the S&S SKU.');
     st.map = m; st.result=null; $('results').classList.add('hidden');
     mappingSummary(m,'Saving in this browser …'); await tick();
     try{ await kvSet('mapping',{ data:Core.packMapping(m), name:file.name, at:Date.now() }); mappingSummary(m,'Saved in this browser from '+file.name); }
