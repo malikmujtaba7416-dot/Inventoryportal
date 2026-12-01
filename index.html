@@ -56,6 +56,8 @@ input[type=number]{width:96px} input[type=text]{width:120px}
 .btn:hover:not(:disabled){border-color:var(--accent)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);padding:10px 22px;font-size:15px}
+.btn.small{padding:4px 11px;font-size:13px}
+.btn.danger{color:var(--bad);border-color:var(--bad)}
 .btn.link{border:none;background:none;color:var(--accent);padding:0;text-decoration:underline}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
 .tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--bg)}
@@ -79,6 +81,9 @@ tr:last-child td{border-bottom:none}
 .dl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .note{font-size:13px;color:var(--muted)}
 .hidden{display:none!important}
+.adv summary{cursor:pointer;color:var(--muted);font-size:13px;margin-bottom:8px}
+progress{width:100%;height:10px;accent-color:var(--accent)}
+.status .err,.note.err{color:var(--bad)}
 @media (prefers-reduced-motion:no-preference){.btn,.drop,.chip{transition:background .15s,border-color .15s}}
 </style>
 </head>
@@ -91,7 +96,7 @@ tr:last-child td{border-bottom:none}
 
   <section class="card" aria-labelledby="h1">
     <h2 id="h1"><span class="step">1</span> Your SKU mapping file</h2>
-    <p class="hint">The Excel file with sheets Sheet1, Pack and Set (Sku to SS SKU). Upload it once; it stays saved in this browser.</p>
+    <p class="hint">The Excel file with sheets Sheet1, Pack and Set (Sku to SS SKU). Upload it once; it stays saved in this browser until you press Delete.</p>
     <button class="drop" id="dropMap" type="button"><strong>Choose the mapping file</strong> or drop it here (.xlsx)</button>
     <input type="file" id="fileMap" accept=".xlsx,.xlsm,.csv" class="hidden">
     <div class="status" id="statMap" aria-live="polite">No mapping loaded yet.</div>
@@ -102,7 +107,7 @@ tr:last-child td{border-bottom:none}
     <p class="hint">The inventory file you download from S&amp;S every day (.xlsx or .csv), or the JSON saved from the API.</p>
     <button class="drop" id="dropInv" type="button"><strong>Choose the S&amp;S inventory file</strong> or drop it here</button>
     <input type="file" id="fileInv" accept=".xlsx,.xls,.xlsm,.csv,.txt,.json" class="hidden">
-    <div class="status" id="statInv" aria-live="polite">No inventory file loaded yet.</div>
+    <div class="status" id="statInv" aria-live="polite">No inventory loaded yet.</div>
     <div id="colsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px">
       <div class="note">Warehouse columns used for MAX (tap to include or exclude):</div>
       <div class="chips" id="chips"></div>
@@ -425,7 +430,66 @@ const Core = (function () {
   }
   function csvNotFound(r) { return ['SS SKU (not in S&S file)'].concat(r.notFound.map(csvCell)).join('\n'); }
 
-  return { norm, num, parseCSV, parseMapping, packMapping, unpackMapping, tableFromJSON, detectLayout, buildIndex, makeDsTest, run, csvCombined, csvSingle, csvPack, csvSet, csvNotFound };
+
+  // ---------- S&S API (through the Netlify function) ----------
+  const SKU_OK = /^[A-Za-z0-9_-]{3,40}$/;
+  function collectSkus(map) {
+    const seen = new Set(), out = [];
+    const add = v => { const s = String(v == null ? '' : v).trim(); if (!s || !SKU_OK.test(s)) return; const k = s.toUpperCase(); if (!seen.has(k)) { seen.add(k); out.push(s); } };
+    for (const s of map.single.ss) add(s);
+    for (const s of map.pack.ss) add(s);
+    for (const c of map.set.comps) for (const s of c) add(s);
+    return out;
+  }
+  // items: [{ s: sku, w: { IL: 10, KS: 0 }, d: dsQty|null }]  ->  table like an uploaded S&S file
+  function tableFromItems(items) {
+    const names = new Set(); let hasDS = false;
+    for (const it of items) { for (const k of Object.keys(it.w || {})) names.add(k); if (it.d != null) hasDS = true; }
+    const wh = [...names].sort(); const header = ['SKU', ...wh]; if (hasDS) header.push('DS');
+    const rows = items.map(it => { const r = [it.s]; for (const k of wh) r.push(it.w && it.w[k] != null ? it.w[k] : null); if (hasDS) r.push(it.d == null ? null : it.d); return r; });
+    return { header, rows };
+  }
+  // call(batch) -> { status, items?, error?, retryAfter? }.  Sends the SKUs in batches, slowly enough for the API,
+  // waits when asked to (429), splits a batch when S&S rejects or times out on it, stops on a fatal answer (401/403).
+  async function fetchInventory(o) {
+    const { skus, call, rpm = 60, concurrency = 2, onProgress = () => {}, shouldStop = () => false } = o;
+    let cur = Math.max(1, o.batchSize || 300);
+    const sleep = o.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+    const gap = rpm > 0 ? 60000 / rpm : 0;
+    let next = 0; const retry = []; const items = [];
+    const st = { total: skus.length, done: 0, requests: 0, waits: 0, splits: 0, found: 0, batchSize: cur };
+    let lastStart = 0, pauseUntil = 0, inflight = 0, fatal = null; const tries = new Map();
+    async function pace() { const now = Date.now(); const start = Math.max(now, lastStart + gap, pauseUntil); lastStart = start; if (start > now) await sleep(start - now); }
+    async function worker() {
+      for (;;) {
+        if (fatal || shouldStop()) return;
+        let batch = retry.shift();
+        if (!batch && next < skus.length) { batch = skus.slice(next, next + cur); next += batch.length; }
+        if (!batch) { if (inflight === 0) return; await sleep(20); continue; }
+        inflight++;
+        try {
+          await pace();
+          if (fatal || shouldStop()) { retry.unshift(batch); return; }
+          let r; try { r = await call(batch); } catch (e) { r = { status: 0, error: e && e.message }; }
+          st.requests++;
+          if (r.status === 200) { for (const it of r.items || []) items.push(it); st.found += (r.items || []).length; st.done += batch.length; }
+          else if (r.status === 429) { pauseUntil = Date.now() + (r.retryAfter || 30) * 1000; st.waits++; retry.unshift(batch); }
+          else if (r.fatal || r.status === 401 || r.status === 403) { fatal = Object.assign(new Error(r.error || ('S&S answered ' + r.status)), { status: r.status }); }
+          else if (batch.length > 1) {
+            st.splits++; const h = Math.ceil(batch.length / 2); retry.unshift(batch.slice(0, h), batch.slice(h));
+            if (r.status === 0 || r.status === 502 || r.status === 504 || r.status === 413 || r.status === 414) { cur = Math.max(10, Math.floor(batch.length / 2)); st.batchSize = cur; }
+          } else if (r.status === 400 || r.status === 404) { st.done += 1; }
+          else { const k = batch[0]; const n = (tries.get(k) || 0) + 1; tries.set(k, n); if (n >= 3) fatal = new Error(r.error || ('S&S answered ' + r.status + ' for ' + k)); else retry.unshift(batch); }
+          onProgress(Object.assign({}, st));
+        } finally { inflight--; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+    if (fatal) throw fatal;
+    return { items, stats: st, stopped: shouldStop() };
+  }
+
+  return { collectSkus, tableFromItems, fetchInventory, norm, num, parseCSV, parseMapping, packMapping, unpackMapping, tableFromJSON, detectLayout, buildIndex, makeDsTest, run, csvCombined, csvSingle, csvPack, csvSet, csvNotFound };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -445,6 +509,7 @@ RULE_IDS.forEach(k=>$(k).addEventListener('change',saveRules));
 // ---------- IndexedDB cache of the mapping ----------
 function idb(){ return new Promise((res,rej)=>{ try{ const r=indexedDB.open('ssportal',1); r.onupgradeneeded=()=>r.result.createObjectStore('kv'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);}catch(e){rej(e);} }); }
 async function kvGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const q=db.transaction('kv').objectStore('kv').get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
+async function kvDel(k){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction('kv','readwrite'); tx.objectStore('kv').delete(k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
 async function kvSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction('kv','readwrite'); tx.objectStore('kv').put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
 
 function setStatus(el, html, cls){ el.textContent=''; const s=document.createElement('span'); if(cls) s.className=cls; s.textContent=html; el.appendChild(s); return el; }
@@ -459,11 +524,30 @@ function wireDrop(btn, input, handler){
 }
 
 // ---------- step 1: mapping ----------
+function deleteButton(el){
+  const d=document.createElement('button'); d.type='button'; d.className='btn small danger'; d.id='delMap'; d.textContent='Delete';
+  d.addEventListener('click',()=>{
+    d.remove();
+    const q=document.createElement('span'); q.className='note'; q.textContent='Delete the saved mapping from this browser?';
+    const y=document.createElement('button'); y.type='button'; y.className='btn small danger'; y.id='delMapYes'; y.textContent='Yes, delete';
+    const n=document.createElement('button'); n.type='button'; n.className='btn small'; n.id='delMapNo'; n.textContent='Cancel';
+    y.addEventListener('click',deleteMapping); n.addEventListener('click',()=>mappingSummary(st.map, st.mapExtra));
+    el.append(q,y,n);
+  });
+  el.appendChild(d);
+}
+async function deleteMapping(){
+  try{ await kvDel('mapping'); }catch(e){ setStatus($('statMap'),'Could not delete the saved mapping: '+e.message,'err'); return; }
+  st.map=null; st.mapExtra=''; st.result=null; $('results').classList.add('hidden');
+  setStatus($('statMap'),'No mapping loaded yet. The saved file was deleted from this browser.'); checkReady();
+}
 function mappingSummary(m, extra){
+  st.mapExtra=extra;
   const el=$('statMap'); el.textContent='';
   const a=document.createElement('span'); a.className='ok'; a.textContent='Mapping ready'; el.appendChild(a);
   const b=document.createElement('span'); b.className='mono'; b.textContent=`Single ${fmt(m.single.sku.length)} · Pack ${fmt(m.pack.sku.length)} · Set ${fmt(m.set.sku.length)}`; el.appendChild(b);
   if(extra){ const c=document.createElement('span'); c.className='note'; c.textContent=extra; el.appendChild(c); }
+  deleteButton(el);
   checkReady();
 }
 async function loadMappingFile(file){
@@ -533,10 +617,13 @@ function renderCols(){
   sel.onchange=()=>{ lay.dsCol=+sel.value; renderCols(); st.result=null; };
   $('colsBox').classList.remove('hidden');
 }
-function checkReady(){ $('runBtn').disabled = !(st.map && st.table); }
+function checkReady(){
+  $('runBtn').disabled = !(st.map && st.table);
+}
+
 
 // ---------- step 3: run ----------
-$('runBtn').addEventListener('click', async ()=>{
+async function doRun(){
   try{
     $('runBtn').disabled=true; $('runNote').textContent='Calculating …'; await tick();
     const lay=st.layout;
@@ -549,7 +636,8 @@ $('runBtn').addEventListener('click', async ()=>{
     renderResults();
   }catch(e){ $('runNote').textContent='Error: '+e.message; }
   checkReady();
-});
+}
+$('runBtn').addEventListener('click', doRun);
 
 // ---------- step 4: results ----------
 const FLAGS = f => ({0:['ok','OK'],1:['nf','Not in S&S file'],2:['lo','At most '+st.opts.minQty+', set to 0'],3:['zero','No stock'],4:['cap','Capped at '+st.opts.cap]})[f];
