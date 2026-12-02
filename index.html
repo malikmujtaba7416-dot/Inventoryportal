@@ -188,7 +188,7 @@ const XlsxStream = (function () {
   }
 
   // decoded text of one zip entry, piece by piece
-  async function* textPieces(file, e) {
+  async function* textPieces(file, e, maxPiece) {
     const lh = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
     if (lh.getUint32(0, true) !== 0x04034b50) throw new Error('Broken zip entry.');
     const start = e.off + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
@@ -196,15 +196,16 @@ const XlsxStream = (function () {
     if (e.method === 8) stream = stream.pipeThrough(new DecompressionStream('deflate-raw'));
     else if (e.method !== 0) throw new Error('Unsupported zip compression.');
     const reader = stream.getReader(), dec = new TextDecoder('utf-8');
-    for (;;) { const { done, value } = await reader.read(); if (done) break; yield dec.decode(value, { stream: true }); }
-    const rest = dec.decode(); if (rest) yield rest;
+    const out = function* (t) { if (!maxPiece) { yield t; return; } for (let k = 0; k < t.length; k += maxPiece) yield t.substr(k, maxPiece); };  // maxPiece is only used by the tests
+    for (;;) { const { done, value } = await reader.read(); if (done) break; yield* out(dec.decode(value, { stream: true })); }
+    const rest = dec.decode(); if (rest) yield* out(rest);
   }
   async function wholeText(file, e) { let s = ''; for await (const t of textPieces(file, e)) s += t; return s; }
 
-  async function sharedStrings(file, e) {
+  async function sharedStrings(file, e, maxPiece) {
     const sst = []; let buf = '';
     const nextSi = (b, p) => { for (;;) { const a = b.indexOf('<si', p); if (a < 0) return -1; const c = b.charCodeAt(a + 3); if (c === 62 || c === 47 || c === 32) return a; p = a + 3; } };
-    for await (const t of textPieces(file, e)) {
+    for await (const t of textPieces(file, e, maxPiece)) {
       buf += t; let p = 0;
       for (;;) {
         const a = nextSi(buf, p); if (a < 0) break;
@@ -244,7 +245,7 @@ const XlsxStream = (function () {
     const sheetPath = target[0] === '/' ? target.slice(1) : 'xl/' + target;
     const sheetE = entries.get(sheetPath); if (!sheetE) throw new Error('Sheet data not found: ' + sheetPath);
     const sstE = entries.get('xl/sharedStrings.xml');
-    const sst = sstE ? await sharedStrings(file, sstE) : [];
+    const sst = sstE ? await sharedStrings(file, sstE, opts.maxPiece) : [];
 
     let names = null, keep = null, colMap = null, header = null, totalGuess = 0, nRows = 0;
     const rows = [];
@@ -288,7 +289,7 @@ const XlsxStream = (function () {
     };
 
     let buf = '', first = true;
-    for await (const t of textPieces(file, sheetE)) {
+    for await (const t of textPieces(file, sheetE, opts.maxPiece)) {
       buf += t;
       if (first) { const d = /<dimension ref="[A-Za-z]+\d+:[A-Za-z]+(\d+)"/.exec(buf); if (d) totalGuess = +d[1]; if (buf.indexOf('<sheetData') >= 0) first = false; }
       let p = 0;
@@ -846,10 +847,16 @@ async function loadInventoryFile(file){
     const el=$('statInv'); el.textContent='';
     const a=document.createElement('span'); a.className='ok'; a.textContent=file.name; el.appendChild(a);
     const b=document.createElement('span'); b.className='mono'; b.textContent=fmt(table.rows.length)+' SKUs · SKU column: '+table.header[lay.skuCol]; el.appendChild(b);
+    const dn=document.createElement('div'); dn.className='note'; dn.id='dsLoadNote'; dn.textContent=dsSummary(table,lay); el.appendChild(dn);
     checkReady();
   }catch(e){ st.table=null; setStatus($('statInv'),'Could not read the inventory file: '+e.message,'err'); checkReady(); }
 }
 wireDrop($('dropInv'), $('fileInv'), loadInventoryFile);
+function dsSummary(table,lay){
+  if(lay.dsCol<0) return 'Drop-ship column: none selected. SKUs that need the DS quantity will get 0.';
+  let n=0; for(const r of table.rows){ const v=Core.num(r[lay.dsCol]); if(v>0) n++; }
+  return 'Drop-ship (DS) quantity is read from column '+table.header[lay.dsCol]+': '+fmt(n)+' SKUs have DS stock.';
+}
 function renderCols(){
   const lay=st.layout, box=$('chips'); box.textContent='';
   lay.cands.forEach(c=>{
@@ -862,7 +869,7 @@ function renderCols(){
   const none=document.createElement('option'); none.value='-1'; none.textContent='None'; sel.appendChild(none);
   lay.cands.forEach(c=>{ const o=document.createElement('option'); o.value=c.i; o.textContent=c.name; sel.appendChild(o); });
   sel.value=String(lay.dsCol);
-  sel.onchange=()=>{ lay.dsCol=+sel.value; renderCols(); st.result=null; };
+  sel.onchange=()=>{ lay.dsCol=+sel.value; renderCols(); st.result=null; const dn=$('dsLoadNote'); if(dn&&st.table) dn.textContent=dsSummary(st.table,lay); };
   $('colsBox').classList.remove('hidden');
 }
 function checkReady(){
@@ -880,6 +887,12 @@ async function doRun(){
     const idx = Core.buildIndex(st.table, lay.skuCol, wh, lay.dsCol);
     const o = { minQty:+$('minQty').value||0, cap:+$('cap').value||0, dsPattern:$('dsPattern').value, setMode:$('setMode').value };
     st.opts=o; st.result = Core.run(st.map, idx, o);
+    if(st.result.stats.ds>0){
+      let dsPos=0; for(const v of idx.values()) if(v.d>0) dsPos++;
+      const nDs=st.result.stats.ds;
+      if(lay.dsCol<0 || !dsPos){ st.result=null; $('results').classList.add('hidden');
+        throw new Error('Your mapping has '+fmt(nDs)+' drop-ship SKUs but no DS stock was found. '+(lay.dsCol<0?'The Drop-ship (DS) column in step 2 is set to None; select the DS column (for example qty_DS).':'The selected DS column ('+st.table.header[lay.dsCol]+') has no stock in it; check the column in step 2.')); }
+    }
     $('runNote').textContent='Done.';
     renderResults();
   }catch(e){ $('runNote').textContent='Error: '+e.message; }
@@ -892,6 +905,8 @@ const FLAGS = f => ({0:['ok','OK'],1:['nf','Not in S&S file'],2:['lo','At most '
 function renderResults(){
   const s=st.result.stats; $('results').classList.remove('hidden');
   const tiles=[['Total SKUs',s.total,''],['With stock',s.inStock,'good'],['Zero quantity',s.zero,''],['Not in S&S file',s.notFound,s.notFound?'bad':''],['Set to 0 by minimum',s.belowMin,s.belowMin?'warn':''],['Capped',s.capped,''],['DS SKUs',s.ds,'']];
+  let dn=$('dsNote'); if(!dn){ dn=document.createElement('p'); dn.id='dsNote'; dn.className='hint'; $('tiles').after(dn); }
+  dn.textContent = s.ds ? 'DS SKUs ('+fmt(s.ds)+') use the DS column '+st.table.header[st.layout.dsCol]+'; the other SKUs use the highest of the '+st.layout.cands.filter(c=>c.on&&c.i!==st.layout.dsCol).length+' warehouse columns.' : '';
   const box=$('tiles'); box.textContent='';
   tiles.forEach(([l,v,c])=>{ const d=document.createElement('div'); d.className='tile '+c; const b=document.createElement('b'); b.textContent=fmt(v); const sp=document.createElement('span'); sp.textContent=l; d.append(b,sp); box.appendChild(d); });
   renderTable();
