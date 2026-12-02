@@ -110,10 +110,11 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
     <input type="file" id="fileInv" accept=".xlsx,.xls,.xlsm,.csv,.txt,.json" class="hidden">
     <div class="status" id="statInv" aria-live="polite">No inventory loaded yet.</div>
     <div id="colsBox" class="hidden" style="display:flex;flex-direction:column;gap:8px">
-      <div class="note">Warehouse columns used for MAX (tap to include or exclude):</div>
+      <div class="note">Warehouse columns used for MAX of normal SKUs (tap to include or exclude). SKUs that match the DS pattern ignore these and use the Drop-ship column below:</div>
       <div class="chips" id="chips"></div>
       <div class="row"><label class="f" for="dsCol">Drop-ship (DS) column
-        <select id="dsCol"></select></label></div>
+        <select id="dsCol"></select></label>
+        <button type="button" class="chip" id="resetCols">Reset columns to automatic</button></div>
     </div>
   </section>
 
@@ -843,6 +844,7 @@ async function loadInventoryFile(file){
     if(lay.converted) table = lay.converted;
     if(!lay.cands.length) throw new Error('No numeric warehouse columns were found. Headers seen: '+table.header.slice(0,12).join(', '));
     st.table=table; st.layout=lay; st.result=null; $('results').classList.add('hidden');
+    st.auto={dsCol:lay.dsCol, on:lay.cands.map(c=>c.on)}; $('runNote').textContent='';
     renderCols(); 
     const el=$('statInv'); el.textContent='';
     const a=document.createElement('span'); a.className='ok'; a.textContent=file.name; el.appendChild(a);
@@ -872,6 +874,12 @@ function renderCols(){
   sel.onchange=()=>{ lay.dsCol=+sel.value; renderCols(); st.result=null; const dn=$('dsLoadNote'); if(dn&&st.table) dn.textContent=dsSummary(st.table,lay); };
   $('colsBox').classList.remove('hidden');
 }
+$('resetCols').addEventListener('click',()=>{
+  const lay=st.layout; if(!lay||!st.auto) return;
+  lay.dsCol=st.auto.dsCol; lay.cands.forEach((c,k)=>{ c.on=st.auto.on[k]; });
+  renderCols(); st.result=null; $('results').classList.add('hidden'); $('runNote').textContent='';
+  const dn=$('dsLoadNote'); if(dn&&st.table) dn.textContent=dsSummary(st.table,lay);
+});
 function checkReady(){
   $('runBtn').disabled = !(st.map && st.table);
 }
@@ -883,7 +891,7 @@ async function doRun(){
     $('runBtn').disabled=true; $('runNote').textContent='Calculating …'; await tick();
     const lay=st.layout;
     const wh = lay.cands.filter(c=>c.on && c.i!==lay.dsCol).map(c=>c.i);
-    if(!wh.length) throw new Error('Select at least one warehouse column.');
+    if(!wh.length && lay.dsCol<0) throw new Error('Select at least one warehouse column, or a Drop-ship (DS) column.');
     const idx = Core.buildIndex(st.table, lay.skuCol, wh, lay.dsCol);
     const o = { minQty:+$('minQty').value||0, cap:+$('cap').value||0, dsPattern:$('dsPattern').value, setMode:$('setMode').value };
     st.opts=o; st.result = Core.run(st.map, idx, o);
